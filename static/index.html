@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Multi-Agent Coder</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: monospace; max-width: 900px; margin: 40px auto; padding: 0 20px; background: #1a1a1a; color: #e0e0e0; }
+  h1 { color: #fff; margin-bottom: 20px; font-size: 1.4em; }
+  label { display: block; font-size: 0.85em; color: #aaa; margin-bottom: 4px; }
+  textarea, input[type=text] {
+    width: 100%; background: #2a2a2a; color: #e0e0e0;
+    border: 1px solid #444; padding: 8px; border-radius: 4px;
+    font-family: monospace; font-size: 0.9em;
+  }
+  textarea { resize: vertical; min-height: 80px; }
+  .row { display: flex; gap: 10px; align-items: flex-end; margin-top: 10px; }
+  .row input { flex: 1; }
+  button {
+    background: #4a9eff; color: #fff; border: none;
+    padding: 8px 20px; border-radius: 4px; cursor: pointer;
+    font-family: monospace; white-space: nowrap;
+  }
+  button:disabled { background: #444; cursor: default; }
+  #output { margin-top: 24px; }
+  #status-line { font-size: 0.85em; color: #888; margin-bottom: 12px; min-height: 1.2em; }
+  .task-card {
+    border: 1px solid #444; border-radius: 4px;
+    margin: 10px 0; padding: 12px;
+    transition: border-color 0.3s;
+  }
+  .task-card.approved { border-color: #4caf50; }
+  .task-card.flagged  { border-color: #ff9800; }
+  .task-card.patch_failed { border-color: #f44336; }
+  .task-card.error    { border-color: #f44336; }
+  .task-title { font-weight: bold; margin-bottom: 8px; display: flex; align-items: center; gap: 8px; }
+  .task-name { flex: 1; }
+  .badge {
+    font-size: 0.75em; padding: 2px 8px;
+    border-radius: 12px; white-space: nowrap;
+  }
+  .badge.running      { background: #2196f3; color: #fff; }
+  .badge.approved     { background: #4caf50; color: #fff; }
+  .badge.merged       { background: #4caf50; color: #fff; }
+  .badge.flagged      { background: #ff9800; color: #fff; }
+  .badge.patch_failed { background: #f44336; color: #fff; }
+  .badge.error        { background: #f44336; color: #fff; }
+  .badge.merge_failed { background: #f44336; color: #fff; }
+  .log-line { font-size: 0.85em; color: #ccc; margin: 4px 0; line-height: 1.5; }
+  .err { color: #f44336; }
+  .ok  { color: #4caf50; }
+  pre {
+    background: #111; padding: 8px; border-radius: 4px;
+    overflow-x: auto; font-size: 0.8em; white-space: pre-wrap;
+    margin-top: 4px; max-height: 200px; overflow-y: auto;
+  }
+  .verdict {
+    margin-top: 8px; padding: 8px; border-radius: 4px; font-size: 0.85em;
+  }
+  .verdict.approved { background: #1a3a1a; color: #4caf50; }
+  .verdict.flagged  { background: #3a2a1a; color: #ff9800; }
+  details summary { cursor: pointer; color: #888; font-size: 0.85em; margin-top: 6px; }
+  details[open] summary { color: #aaa; }
+</style>
+</head>
+<body>
+<h1>Multi-Agent Coder</h1>
+<div>
+  <label>Request</label>
+  <textarea id="request" placeholder="Describe what you want to build or fix..."></textarea>
+</div>
+<div class="row">
+  <div style="flex:1">
+    <label>Working directory</label>
+    <input type="text" id="cwd" placeholder="/path/to/project">
+  </div>
+  <button id="run-btn" onclick="runPipeline()">Run</button>
+</div>
+<div id="output">
+  <div id="status-line"></div>
+</div>
+
+<script>
+const taskCards = {};
+
+function esc(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+function setStatus(msg) {
+  document.getElementById('status-line').textContent = msg;
+}
+
+function getCard(index, task) {
+  if (!taskCards[index]) {
+    const card = document.createElement('div');
+    card.className = 'task-card';
+    card.id = `task-${index}`;
+    card.innerHTML = `
+      <div class="task-title">
+        <span class="task-name">${esc(task)}</span>
+        <span class="badge running" id="badge-${index}">running</span>
+      </div>
+      <div id="log-${index}"></div>`;
+    document.getElementById('output').appendChild(card);
+    taskCards[index] = card;
+  }
+  return taskCards[index];
+}
+
+function addLog(index, html) {
+  const el = document.getElementById(`log-${index}`);
+  if (!el) return;
+  const div = document.createElement('div');
+  div.className = 'log-line';
+  div.innerHTML = html;
+  el.appendChild(div);
+}
+
+function setBadge(index, status) {
+  const badge = document.getElementById(`badge-${index}`);
+  if (badge) { badge.className = `badge ${status}`; badge.textContent = status; }
+  const card = taskCards[index];
+  if (card) card.className = `task-card ${status}`;
+}
+
+function handleEvent(e) {
+  switch (e.type) {
+    case 'status':
+      setStatus('▶ ' + e.message);
+      break;
+
+    case 'tasks':
+      setStatus(`Planning complete — ${e.tasks.length} task(s)`);
+      break;
+
+    case 'task_start':
+      getCard(e.index, `[${e.index + 1}] ${e.task}`);
+      break;
+
+    case 'apply_result':
+      if (e.success) {
+        addLog(e.index, '<span class="ok">✓ patch applied</span>');
+      } else {
+        addLog(e.index, `<span class="err">✗ patch failed: ${esc(e.error)}</span>`);
+      }
+      break;
+
+    case 'test_result': {
+      if (e.passed) {
+        addLog(e.index, '<span class="ok">✓ tests passed</span>');
+      } else {
+        const names = e.failing_tests.map(t => `<span class="err">${esc(t)}</span>`).join(', ');
+        addLog(e.index, `✗ failing: ${names}`);
+      }
+      if (e.traceback_excerpt) {
+        addLog(e.index, `<details><summary>traceback</summary><pre>${esc(e.traceback_excerpt)}</pre></details>`);
+      }
+      if (e.git_diff_summary) {
+        addLog(e.index, `<details><summary>git diff --stat</summary><pre>${esc(e.git_diff_summary)}</pre></details>`);
+      }
+      break;
+    }
+
+    case 'review_result': {
+      const cls = e.approved ? 'approved' : 'flagged';
+      addLog(e.index, `<div class="verdict ${cls}">${esc(e.verdict)}</div>`);
+      break;
+    }
+
+    case 'task_done':
+      setBadge(e.index, e.status);
+      break;
+
+    case 'task_error':
+      getCard(e.index, `[${e.index + 1}] Task ${e.index + 1}`);
+      addLog(e.index, `<span class="err">error: ${esc(e.message)}</span>`);
+      setBadge(e.index, 'error');
+      break;
+
+    case 'merging':
+      addLog(e.index, `⟳ merging branch <code>${esc(e.branch)}</code>...`);
+      break;
+
+    case 'merge_result':
+      if (e.success) {
+        addLog(e.index, `<span class="ok">✓ merged ${esc(e.branch)}</span>`);
+        setBadge(e.index, 'merged');
+        taskCards[e.index].className = 'task-card approved';
+      } else {
+        addLog(e.index, `<span class="err">✗ merge conflict on ${esc(e.branch)}</span>`);
+        addLog(e.index, `<details><summary>merge output</summary><pre>${esc(e.message)}</pre></details>`);
+        setBadge(e.index, 'merge_failed');
+      }
+      break;
+
+    case 'branch_ready':
+      addLog(e.index, `⚑ branch <code>${esc(e.branch)}</code> ready — reviewer flagged, needs manual merge`);
+      break;
+
+    case 'done':
+      setStatus('✓ ' + e.message);
+      document.getElementById('run-btn').disabled = false;
+      break;
+  }
+}
+
+async function runPipeline() {
+  const request = document.getElementById('request').value.trim();
+  const cwd = document.getElementById('cwd').value.trim();
+  if (!request || !cwd) { alert('Fill in both fields.'); return; }
+
+  // reset
+  const output = document.getElementById('output');
+  output.innerHTML = '<div id="status-line"></div>';
+  Object.keys(taskCards).forEach(k => delete taskCards[k]);
+  document.getElementById('run-btn').disabled = true;
+  setStatus('Connecting...');
+
+  let resp;
+  try {
+    resp = await fetch('/run', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({request, cwd})
+    });
+  } catch (err) {
+    setStatus('Connection failed: ' + err.message);
+    document.getElementById('run-btn').disabled = false;
+    return;
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  while (true) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, {stream: true});
+    const chunks = buffer.split('\n\n');
+    buffer = chunks.pop();
+    for (const chunk of chunks) {
+      let data = null;
+      for (const line of chunk.split('\n')) {
+        if (line.startsWith('data: ')) data = line.slice(6);
+      }
+      if (data) {
+        try { handleEvent(JSON.parse(data)); } catch(e) { console.error('parse error', e); }
+      }
+    }
+  }
+  document.getElementById('run-btn').disabled = false;
+}
+</script>
+</body>
+</html>
